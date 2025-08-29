@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Time Group Chat App</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Vue 3 CDN -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <!-- Socket.IO Client CDN -->
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap');
+    body {
+      font-family: 'Inter', sans-serif;
+    }
+  </style>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen">
+
+  <div id="app" class="w-full max-w-2xl bg-white rounded-xl shadow-lg p-6 flex flex-col items-center">
+
+    <h1 class="text-3xl font-bold mb-6 text-gray-800">Real-Time Chat</h1>
+
+    <!-- Authentication Form -->
+    <div v-if="!isAuthenticated" class="w-full flex flex-col items-center">
+      <div class="mb-4">
+        <input v-model="username" type="text" placeholder="Username" class="p-3 w-64 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500">
+      </div>
+      <div class="mb-6">
+        <input v-model="password" type="password" placeholder="Password" class="p-3 w-64 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500">
+      </div>
+      <div class="flex space-x-4">
+        <button @click="register" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg transition-colors duration-200">Register</button>
+        <button @click="login" class="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg transition-colors duration-200">Login</button>
+      </div>
+      <p v-if="authMessage" class="mt-4 text-sm text-red-500">{{ authMessage }}</p>
+    </div>
+
+    <!-- Chat Interface -->
+    <div v-else class="w-full">
+      <div class="flex justify-between items-center mb-4">
+        <h2 class="text-xl font-semibold text-gray-700">Welcome, {{ username }}!</h2>
+        <button @click="logout" class="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-lg transition-colors duration-200">Logout</button>
+      </div>
+      
+      <!-- Chat Messages Container -->
+      <div class="bg-gray-50 rounded-lg p-4 h-96 overflow-y-auto mb-4 border border-gray-200" ref="chatContainer">
+        <div v-for="message in messages" :key="message._id" class="mb-2">
+          <div :class="{'text-right': message.username === username}">
+            <span class="font-semibold" :class="message.username === username ? 'text-blue-600' : 'text-purple-600'">{{ message.username }}:</span>
+            <p class="inline-block p-2 rounded-lg" :class="message.username === username ? 'bg-blue-200' : 'bg-purple-200'">{{ message.text }} <span class="text-xs text-green-700">{{ formatTime(message.timestamp) }}</span></p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Message Input Form -->
+      <form @submit.prevent="sendMessage" class="flex">
+        <input v-model="newMessage" type="text" placeholder="Type a message..." class="flex-grow p-3 rounded-l-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <button type="submit" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-r-lg transition-colors duration-200">Send</button>
+      </form>
+    </div>
+
+  </div>
+
+  <script>
+
+  const { createApp } = Vue;
+
+    createApp({
+
+      data() {
+        return {
+          username: '',
+          password: '',
+          messages: [],
+          newMessage: '',
+          isAuthenticated: false,
+          token: null,
+          socket: null,
+          authMessage: ''
+        };
+      },
+      methods: {
+        async register() {
+          this.authMessage = '';
+          try {
+            const response = await fetch('http://localhost:9000/api/auth/sign-up', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: this.username, password: this.password })
+            });
+            const data = await response.json();
+            this.authMessage = data.message;
+            if (response.ok) {
+              this.username = '';
+              this.password = '';
+            }
+          } catch (error) {
+            this.authMessage = 'An error occurred. Please try again.';
+          }
+        },
+        async login() {
+          this.authMessage = '';
+          try {
+            const response = await fetch('http://localhost:9000/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: this.username, password: this.password })
+            });
+            const data = await response.json();
+            if (response.ok) {
+              this.token = data.token;
+              this.isAuthenticated = true;
+              localStorage.setItem('token', this.token);
+              localStorage.setItem('username', this.username);
+              this.connectToChat();
+              this.fetchMessages();
+            } else {
+              this.authMessage = data.message;
+            }
+          } catch (error) {
+            this.authMessage = 'An error occurred. Please try again.';
+          }
+        },
+        logout() {
+          this.isAuthenticated = false;
+          this.token = null;
+          this.username = '';
+          this.password = '';
+          this.messages = [];
+          localStorage.removeItem('token');
+          localStorage.removeItem('username');
+          if (this.socket) {
+            this.socket.disconnect();
+          }
+        },
+        connectToChat() {
+          // Connect to the Socket.IO server
+          this.socket = io('http://localhost:9000');
+          this.socket.on('chat message', (msg) => {
+            this.messages.push(msg);
+            console.log('New message received:', msg);
+           
+            // Automatically scroll to the bottom when a new message is received
+            this.scrollToBottom();
+          });
+           this.fetchMessages();
+        },
+        async fetchMessages() {
+          try {
+            const response = await fetch('http://localhost:9000/api/messages', {
+              headers: { 'x-access-token': this.token }
+            });
+            if (response.ok) {
+              this.messages = await response.json();
+              this.scrollToBottom();
+            } else {
+              this.logout();
+            }
+          } catch (error) {
+            console.error('Error fetching messages:', error);
+            this.logout();
+          }
+        },
+        async sendMessage() {
+          if (this.newMessage.trim()) {
+            const messageData = {
+              username: this.username,
+              text: this.newMessage,
+              timestamp: new Date()
+            };
+            // Send the message to the server's API for persistence
+            try {
+              const response = await fetch('http://localhost:9000/api/messages', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-access-token': this.token
+                },
+                body: JSON.stringify(messageData)
+              });
+              if (response.ok) {
+                this.newMessage = '';
+                // Emit the message via Socket.IO for real-time update
+                this.socket.emit('chat message', messageData);
+              } else {
+                console.error('Failed to send message');
+              }
+            } catch (error) {
+              console.error('Error sending message:', error);
+            }
+          }
+        },
+        scrollToBottom() {
+          this.$nextTick(() => {
+            const container = this.$refs.chatContainer;
+            if (container) {
+              container.scrollTop = container.scrollHeight;
+            }
+          });
+        },
+        formatTime(timestamp) {
+          if (!timestamp) return ''
+          const date = new Date(timestamp)
+          return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      },
+      mounted() {
+        // Check for an existing token in local storage on component load
+        const storedToken = localStorage.getItem('token');
+        const storedUsername = localStorage.getItem('username');
+        if (storedToken && storedUsername) {
+          this.token = storedToken;
+          this.username = storedUsername;
+          this.isAuthenticated = true;
+          this.connectToChat();
+        }
+      }
+    }).mount('#app');;
+  </script>
+
+</body>
+</html>
